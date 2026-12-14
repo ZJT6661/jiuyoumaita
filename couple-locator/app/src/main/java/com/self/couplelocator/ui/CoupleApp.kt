@@ -310,7 +310,7 @@ private fun HomeScreen(
 
         Text(
             "提示：把应用加入电池优化白名单、允许自启动，锁屏后位置更新会更稳定。" +
-                "同步间隔约 15 秒，取决于网络与 Gitee 接口响应。",
+                "位置变化后约 8 秒发送一次，静止时每 30 秒发一次心跳。",
             fontSize = 11.sp,
             color = HintColor
         )
@@ -335,8 +335,8 @@ private fun SetupScreen(
         Text("配对设置", fontSize = 24.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(6.dp))
         Text(
-            "两台手机填同一个 Gitee 私有仓库、同一口令和盐；角色一个选 A、一个选 B。" +
-                "私密仓库里只保存加密后的位置，没有令牌的人无法读取。",
+            "两台手机填同一个配对码；角色一个选 A、一个选 B。" +
+                "位置会先加密，再通过公共消息服务器中转，服务器不保存历史。",
             fontSize = 12.sp,
             color = HintColor
         )
@@ -362,18 +362,11 @@ private fun SetupScreen(
 
         Field("我的名字", config.myName) { config = config.copy(myName = it) }
         Field("TA 的名字", config.peerName) { config = config.copy(peerName = it) }
-        Field("Gitee 私人令牌", config.token, isPassword = true) {
-            config = config.copy(token = it.trim())
+        Field("服务器地址", config.broker) {
+            config = config.copy(broker = it.trim())
         }
-        Field("仓库所有者（用户名）", config.owner) {
-            config = config.copy(owner = it.trim())
-        }
-        Field("仓库名称", config.repo) { config = config.copy(repo = it.trim()) }
-        Field("共享口令（至少 6 位）", config.passphrase, isPassword = true) {
-            config = config.copy(passphrase = it)
-        }
-        Field("盐（两端保持一致）", config.salt) {
-            config = config.copy(salt = it.trim())
+        Field("配对码（至少 8 位）", config.pairCode, isPassword = true) {
+            config = config.copy(pairCode = it)
         }
 
         Spacer(Modifier.height(8.dp))
@@ -395,8 +388,9 @@ private fun SetupScreen(
         Spacer(Modifier.height(16.dp))
 
         Text(
-            "准备步骤：1. 在 Gitee 新建一个私有仓库；2. 在「设置 → 私人令牌」生成令牌，" +
-                "勾选 projects 权限；3. 两台手机填写同一个仓库、口令和盐。",
+            "说明：默认服务器 tcp://broker.emqx.io:1883 是公共测试服务，不用注册。" +
+                "连不上可换成 tcp://test.mosquitto.org:1883 或 tcp://broker.hivemq.com:1883。" +
+                "配对码同时用于加密和生成频道名，两台必须完全一致。",
             fontSize = 11.sp,
             color = HintColor
         )

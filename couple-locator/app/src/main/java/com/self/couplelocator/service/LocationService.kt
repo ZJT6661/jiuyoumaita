@@ -24,9 +24,10 @@ import androidx.core.content.ContextCompat
 import com.self.couplelocator.MainActivity
 import com.self.couplelocator.R
 import com.self.couplelocator.data.AppState
+import com.self.couplelocator.data.Config
 import com.self.couplelocator.data.ConfigStore
 import com.self.couplelocator.data.Crypto
-import com.self.couplelocator.data.GiteeClient
+import com.self.couplelocator.data.MqttSync
 import com.self.couplelocator.data.Snapshot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -44,10 +45,15 @@ class LocationService : Service() {
     private lateinit var locationManager: LocationManager
     private var loopJob: Job? = null
     private var updatesStarted = false
-    private var lastUploadAt = 0L
-    private var lastUploadedTs = 0L
 
-    private val listener = LocationListener { location -> publish(location) }
+    private var mqtt: MqttSync? = null
+    private var mqttSignature = ""
+    private var linkState = "未连接"
+    private var lastEvent = "等待启动"
+    private var lastPublishAt = 0L
+    private var lastPublishedTs = -1L
+
+    private val listener = LocationListener { location -> publishLocation(location) }
 
     override fun onCreate() {
         super.onCreate()
@@ -70,7 +76,7 @@ class LocationService : Service() {
                 return START_NOT_STICKY
             }
 
-            ACTION_SYNC_NOW -> scope.launch { syncOnce(force = true) }
+            ACTION_SYNC_NOW -> scope.launch { tick() }
         }
         startLocationUpdates()
         startLoop()
@@ -99,13 +105,13 @@ class LocationService : Service() {
             updatesStarted = true
             val last = locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
                 ?: locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
-            last?.let { publish(it) }
+            last?.let { publishLocation(it) }
         } catch (e: SecurityException) {
             AppState.status.value = "定位权限被拒绝"
         }
     }
 
-    private fun publish(location: Location) {
+    private fun publishLocation(location: Location) {
         val cfg = store.load()
         val snapshot = Snapshot(
             name = cfg.myName,
@@ -124,72 +130,86 @@ class LocationService : Service() {
         loopJob = scope.launch {
             while (isActive) {
                 try {
-                    syncOnce()
+                    tick()
                 } catch (e: Exception) {
-                    AppState.status.value = "同步异常：${e.message}"
+                    lastEvent = "异常：${e.message}"
+                    refreshStatus()
                 }
-                delay(15_000)
+                delay(5_000)
             }
         }
     }
 
-    private suspend fun syncOnce(force: Boolean = false) {
+    private fun tick() {
         val cfg = store.load()
         if (!cfg.ready) {
             AppState.status.value = "请先完成配对设置"
             return
         }
-        val client = GiteeClient(cfg.token, cfg.owner, cfg.repo)
-        val now = System.currentTimeMillis()
+        val sync = ensureConnection(cfg)
+        if (sync == null) {
+            refreshStatus()
+            return
+        }
 
         val mine = AppState.me.value
-        val shouldUpload = force || (
-            mine != null && mine.ts != lastUploadedTs && now - lastUploadAt > 25_000
-            )
-
-        val uploadStatus: String = if (mine == null) {
-            "上传：等待定位"
-        } else if (!shouldUpload) {
-            "上传：已是最新"
-        } else {
-            try {
-                val remote = client.fetch(cfg.myPath)
-                val payload = Crypto.encrypt(mine.toJson(), cfg.passphrase, cfg.salt)
-                client.upload(cfg.myPath, payload, remote?.sha, "update ${cfg.myName}")
-                lastUploadAt = now
-                lastUploadedTs = mine.ts
-                "上传：成功"
-            } catch (e: Exception) {
-                "上传失败：${e.message}"
-            }
+        val now = System.currentTimeMillis()
+        val changed = mine != null && mine.ts != lastPublishedTs
+        val due = changed && now - lastPublishAt > 8_000
+        val heartbeat = mine != null && now - lastPublishAt > 30_000
+        if (mine != null && (due || heartbeat)) {
+            val payload = Crypto.encrypt(mine.toJson(), cfg.pairCode, cfg.salt)
+            val ok = sync.publish(payload)
+            lastPublishAt = now
+            lastPublishedTs = mine.ts
+            lastEvent = if (ok) "已发送位置" else "发送失败，检查网络"
+            refreshStatus()
         }
+    }
 
-        val readStatus: String = try {
-            val remote = client.fetch(cfg.peerPath)
-            if (remote == null) {
-                AppState.peer.value = null
-                "读取：等待对方上报"
-            } else {
-                val plain = Crypto.decrypt(remote.content, cfg.passphrase, cfg.salt)
+    private fun ensureConnection(cfg: Config): MqttSync? {
+        val signature = "${cfg.broker}|${cfg.pairCode}|${cfg.role}"
+        val existing = mqtt
+        if (existing != null && mqttSignature == signature) {
+            return existing
+        }
+        existing?.close()
+        val sync = MqttSync(cfg.broker, cfg.pairCode, cfg.role)
+        val connected = sync.connect(
+            onMessage = { raw ->
+                val plain = Crypto.decrypt(raw, cfg.pairCode, cfg.salt)
                 val peer = plain?.let { Snapshot.fromJson(it) }
                 if (peer == null) {
-                    "读取：解密失败，口令或盐不一致"
+                    lastEvent = "收到数据但解密失败，配对码不一致"
                 } else {
                     AppState.peer.value = peer
-                    AppState.lastSync.value = now
-                    "读取：成功"
+                    AppState.lastSync.value = System.currentTimeMillis()
+                    lastEvent = "已收到对方位置"
                 }
+                refreshStatus()
+            },
+            onState = { state ->
+                linkState = state
+                refreshStatus()
             }
-        } catch (e: Exception) {
-            "读取失败：${e.message}"
+        )
+        if (!connected) {
+            linkState = "未连接"
+            return null
         }
+        mqtt = sync
+        mqttSignature = signature
+        return sync
+    }
 
-        AppState.status.value = "$uploadStatus\n$readStatus"
+    private fun refreshStatus() {
+        AppState.status.value = "连接：$linkState\n$lastEvent"
     }
 
     private fun publishStopped() {
         val cfg = store.load()
         if (!cfg.ready) return
+        val sync = mqtt ?: return
         val stopped = Snapshot(
             name = cfg.myName,
             lat = null,
@@ -200,17 +220,20 @@ class LocationService : Service() {
             sharing = false
         )
         runCatching {
-            val client = GiteeClient(cfg.token, cfg.owner, cfg.repo)
-            val remote = client.fetch(cfg.myPath)
-            val payload = Crypto.encrypt(stopped.toJson(), cfg.passphrase, cfg.salt)
-            client.upload(cfg.myPath, payload, remote?.sha, "stop sharing")
+            sync.publish(Crypto.encrypt(stopped.toJson(), cfg.pairCode, cfg.salt))
         }
+        runCatching { sync.close() }
+        mqtt = null
+        mqttSignature = ""
     }
 
     private fun stopEverything() {
         runCatching { locationManager.removeUpdates(listener) }
         updatesStarted = false
         loopJob?.cancel()
+        runCatching { mqtt?.close() }
+        mqtt = null
+        mqttSignature = ""
         AppState.running.value = false
         AppState.status.value = "已停止共享"
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -279,6 +302,7 @@ class LocationService : Service() {
     override fun onDestroy() {
         runCatching { locationManager.removeUpdates(listener) }
         loopJob?.cancel()
+        runCatching { mqtt?.close() }
         scope.cancel()
         AppState.running.value = false
         super.onDestroy()
