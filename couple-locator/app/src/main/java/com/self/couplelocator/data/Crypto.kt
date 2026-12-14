@@ -13,7 +13,16 @@ object Crypto {
     private const val ITERATIONS = 120_000
     private const val KEY_BITS = 256
 
+    private var cachedKey: SecretKeySpec? = null
+    private var cachedId: String? = null
+
+    @Synchronized
     private fun key(passphrase: String, salt: String): SecretKeySpec {
+        val id = "$passphrase\u0000$salt"
+        val existing = cachedKey
+        if (existing != null && cachedId == id) {
+            return existing
+        }
         val spec = PBEKeySpec(
             passphrase.toCharArray(),
             salt.toByteArray(Charsets.UTF_8),
@@ -21,7 +30,10 @@ object Crypto {
             KEY_BITS
         )
         val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-        return SecretKeySpec(factory.generateSecret(spec).encoded, "AES")
+        val derived = SecretKeySpec(factory.generateSecret(spec).encoded, "AES")
+        cachedKey = derived
+        cachedId = id
+        return derived
     }
 
     fun encrypt(plain: String, passphrase: String, salt: String): String {

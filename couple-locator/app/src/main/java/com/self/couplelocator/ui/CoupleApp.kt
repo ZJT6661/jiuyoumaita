@@ -299,6 +299,7 @@ private fun HomeScreen(
 
             OutlinedButton(
                 onClick = { LocationService.syncNow(context) },
+                enabled = running,
                 modifier = Modifier.weight(1f)
             ) {
                 Text("立即同步")

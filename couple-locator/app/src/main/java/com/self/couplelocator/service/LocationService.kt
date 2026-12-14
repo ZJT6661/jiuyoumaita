@@ -61,6 +61,7 @@ class LocationService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                store.setSharing(false)
                 AppState.status.value = "正在停止…"
                 scope.launch {
                     publishStopped()
