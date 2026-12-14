@@ -146,37 +146,45 @@ class LocationService : Service() {
         val shouldUpload = force || (
             mine != null && mine.ts != lastUploadedTs && now - lastUploadAt > 25_000
             )
-        if (mine != null && shouldUpload) {
+
+        val uploadStatus: String = if (mine == null) {
+            "上传：等待定位"
+        } else if (!shouldUpload) {
+            "上传：已是最新"
+        } else {
             try {
                 val remote = client.fetch(cfg.myPath)
                 val payload = Crypto.encrypt(mine.toJson(), cfg.passphrase, cfg.salt)
                 client.upload(cfg.myPath, payload, remote?.sha, "update ${cfg.myName}")
                 lastUploadAt = now
                 lastUploadedTs = mine.ts
+                "上传：成功"
             } catch (e: Exception) {
-                AppState.status.value = "上传失败：${e.message}"
+                "上传失败：${e.message}"
             }
         }
 
-        try {
+        val readStatus: String = try {
             val remote = client.fetch(cfg.peerPath)
             if (remote == null) {
                 AppState.peer.value = null
-                AppState.status.value = "等待对方首次上报"
-                return
-            }
-            val plain = Crypto.decrypt(remote.content, cfg.passphrase, cfg.salt)
-            val peer = plain?.let { Snapshot.fromJson(it) }
-            if (peer == null) {
-                AppState.status.value = "解密失败：口令或盐与对方不一致"
+                "读取：等待对方上报"
             } else {
-                AppState.peer.value = peer
-                AppState.lastSync.value = now
-                AppState.status.value = "同步正常"
+                val plain = Crypto.decrypt(remote.content, cfg.passphrase, cfg.salt)
+                val peer = plain?.let { Snapshot.fromJson(it) }
+                if (peer == null) {
+                    "读取：解密失败，口令或盐不一致"
+                } else {
+                    AppState.peer.value = peer
+                    AppState.lastSync.value = now
+                    "读取：成功"
+                }
             }
         } catch (e: Exception) {
-            AppState.status.value = "读取对方位置失败：${e.message}"
+            "读取失败：${e.message}"
         }
+
+        AppState.status.value = "$uploadStatus\n$readStatus"
     }
 
     private fun publishStopped() {

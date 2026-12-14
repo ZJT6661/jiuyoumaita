@@ -32,7 +32,12 @@ class GiteeClient(
             if (!response.isSuccessful) {
                 throw IOException("读取失败 HTTP ${response.code} ${body.take(120)}")
             }
-            val json = JSONObject(body)
+            val trimmed = body.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("[")) {
+                // 文件不存在或路径是目录时，Gitee 会返回 [] 或空内容
+                return null
+            }
+            val json = JSONObject(trimmed)
             val content = json.optString("content")
                 .replace("\n", "")
                 .replace("\r", "")
