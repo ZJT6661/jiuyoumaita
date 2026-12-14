@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#E86A7A</color>
+    <string name="app_name">同心定位</string>
+    <style name="Theme.CoupleLocator" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">#FDF6F7</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:navigationBarColor">#FFFFFF</item>
+    </style>
+</resources>
